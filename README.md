@@ -11,7 +11,7 @@
 <p align="center">
   <a href="https://www.npmjs.com/package/@piaa/sdk"><img src="https://img.shields.io/npm/v/@piaa/sdk?color=blue&label=npm%20%40piaa%2Fsdk" alt="npm version" /></a>
   <a href="https://pypi.org/project/piaa-sdk/"><img src="https://img.shields.io/pypi/v/piaa-sdk?color=green&label=PyPI%20piaa-sdk" alt="PyPI version" /></a>
-  <a href="https://github.com/wignn/pia-sdk/actions/workflows/ci.yml"><img src="https://github.com/wignn/pia-sdk/actions/workflows/ci.yml/badge.svg" alt="CI Status" /></a>
+  <a href="https://github.com/orpia-labs/pia-sdk/actions/workflows/ci.yml"><img src="https://github.com/orpia-labs/pia-sdk/actions/workflows/ci.yml/badge.svg" alt="CI Status" /></a>
   <a href="https://opensource.org/licenses/MIT"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT" /></a>
 </p>
 

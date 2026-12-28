@@ -6,6 +6,7 @@ import type { ResolvedPiaConfig } from "../config";
 import { AuthenticationError, ConfigurationError, NetworkError } from "../errors";
 import { normalizeSymbol } from '../symbols';
 import { TypedEventEmitter } from "./events";
+import { appendWireParams, isOwb1Frame, toUint8Array, WireDecoder, type WireTick } from "./wire";
 
 export type SocketState =
   | "DISCONNECTED"
@@ -27,6 +28,8 @@ export class RealtimeClient extends TypedEventEmitter {
   private lastPongAt = 0;
   private lastMarketEventAt = 0;
   private lastApplicationActivityAt = 0;
+  private readonly wireDecoder = new WireDecoder();
+  private snapshotBuffer: WireTick[] = [];
   readonly #config: ResolvedPiaConfig;
 
   constructor(config: ResolvedPiaConfig) {
@@ -80,12 +83,22 @@ export class RealtimeClient extends TypedEventEmitter {
       );
     }
 
+    const connectUrl = appendWireParams(
+      this.#config.wsUrl,
+      this.#config.wsEncoding,
+      this.#config.wsBatchMs
+    );
     this.state = "CONNECTING";
     this.emit("state", this.state);
-    this.#config.logger.info(`Connecting to Realtime WebSocket: ${this.#config.wsUrl}`);
+    this.#config.logger.info(`Connecting to Realtime WebSocket: ${connectUrl}`);
 
     try {
-      this.ws = new WsConstructor(this.#config.wsUrl);
+      this.ws = new WsConstructor(connectUrl);
+      try {
+        this.ws.binaryType = "arraybuffer";
+      } catch {
+        // Custom mock sockets may expose binaryType as read-only.
+      }
     } catch (err) {
       this.handleSocketFailure(err);
       return;
@@ -94,6 +107,8 @@ export class RealtimeClient extends TypedEventEmitter {
     this.ws.onopen = () => {
       this.#config.logger.info("WebSocket TCP connection opened. Initiating In-Band Auth...");
       if (generation !== this.socketGeneration || this.isExplicitlyClosed) return;
+      this.wireDecoder.reset();
+      this.snapshotBuffer = [];
       this.state = "AUTHENTICATING";
       this.emit("state", this.state);
       this.emit("connect");
@@ -161,11 +176,53 @@ export class RealtimeClient extends TypedEventEmitter {
   }
 
   private handleIncomingMessage(rawPayload: any): void {
+    const binaryBytes = typeof rawPayload === "string" ? null : toUint8Array(rawPayload);
+    if (binaryBytes && isOwb1Frame(binaryBytes)) {
+      this.lastApplicationActivityAt = Date.now();
+      let events;
+      try {
+        events = this.wireDecoder.decodeFrame(binaryBytes);
+      } catch (err) {
+        this.#config.logger.warn("Failed to decode OWB1 binary frame:", err);
+        return;
+      }
+      if (this.state !== "AUTHENTICATED") return;
+      const now = Date.now();
+      for (const ev of events) {
+        if (ev.kind === "tick") {
+          if (!ev.tick.isLive) {
+            this.snapshotBuffer.push(ev.tick);
+          } else {
+            this.lastMarketEventAt = now;
+            this.emit("marketActivity", { receivedAt: now, symbol: ev.tick.symbol });
+            this.emit("tick", ev.tick);
+          }
+        } else if (ev.kind === "snapshot_end") {
+          const items = this.snapshotBuffer;
+          this.snapshotBuffer = [];
+          if (items.length > 0) {
+            this.lastMarketEventAt = now;
+            this.emit("marketActivity", { receivedAt: now });
+            this.emit("snapshot", { total: items.length, items });
+          }
+        } else if (ev.kind === "candle") {
+          this.lastMarketEventAt = now;
+          this.emit("marketActivity", { receivedAt: now, symbol: ev.candle.symbol });
+          this.emit("candle", ev.candle);
+        } else if (ev.kind === "orderbook") {
+          this.lastMarketEventAt = now;
+          this.emit("marketActivity", { receivedAt: now, symbol: ev.orderbook.symbol });
+          this.emit("orderbook", ev.orderbook);
+        }
+      }
+      return;
+    }
+
     let messageText: string;
     if (typeof rawPayload === "string") {
       messageText = rawPayload;
-    } else if (rawPayload instanceof ArrayBuffer || (typeof Buffer !== "undefined" && Buffer && Buffer.isBuffer(rawPayload))) {
-      messageText = new TextDecoder().decode(rawPayload);
+    } else if (binaryBytes) {
+      messageText = new TextDecoder().decode(binaryBytes);
     } else {
       messageText = String(rawPayload);
     }
@@ -205,7 +262,11 @@ export class RealtimeClient extends TypedEventEmitter {
     }
 
     // 2. Market price tick
-    if (payload.event === "market.trade" || payload.event === "market.tick") {
+    if (
+      payload.event === "market.trade" ||
+      payload.event === "market.tick" ||
+      payload.event === "market.price"
+    ) {
       if (this.state !== "AUTHENTICATED") return;
       const tick = payload.data?.tick || payload.data;
       if (tick) {
@@ -213,6 +274,23 @@ export class RealtimeClient extends TypedEventEmitter {
         this.emit("marketActivity", { receivedAt: this.lastMarketEventAt, symbol: tick.symbol });
         this.emit("tick", tick);
       }
+      return;
+    }
+
+    if (payload.event === "market.candle" && payload.data) {
+      if (this.state !== "AUTHENTICATED") return;
+      this.lastMarketEventAt = Date.now();
+      this.emit("marketActivity", { receivedAt: this.lastMarketEventAt, symbol: payload.data.symbol });
+      this.emit("candle", payload.data);
+      return;
+    }
+
+    if (payload.event === "orderbook.snapshot" && payload.data) {
+      if (this.state !== "AUTHENTICATED") return;
+      const book = payload.data.book || payload.data;
+      this.lastMarketEventAt = Date.now();
+      this.emit("marketActivity", { receivedAt: this.lastMarketEventAt, symbol: book.symbol });
+      this.emit("orderbook", book);
       return;
     }
 

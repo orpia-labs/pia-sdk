@@ -4,6 +4,7 @@
 
 import { ConfigurationError } from "./errors";
 import { DefaultLogger, type LogLevel, type PiaLogger } from "./logger";
+import type { WireEncoding } from "./realtime/wire";
 
 export interface PiaClientOptions {
   /**
@@ -79,6 +80,18 @@ export interface PiaClientOptions {
    * Default: false
    */
   debug?: boolean;
+
+  /**
+   * Realtime WebSocket hot-path encoding.
+   * Default: "binary" (`OWB1` compact binary for ticks/candles/orderbook + JSON for control/news).
+   */
+  wsEncoding?: WireEncoding;
+
+  /**
+   * Optional server-side frame coalescing window in milliseconds (0..250).
+   * Default: 0
+   */
+  wsBatchMs?: number;
 }
 
 export interface ResolvedPiaConfig {
@@ -94,6 +107,8 @@ export interface ResolvedPiaConfig {
   WebSocket?: unknown;
   logger: PiaLogger;
   debug: boolean;
+  wsEncoding: WireEncoding;
+  wsBatchMs: number;
 }
 
 export const DEFAULT_BASE_URL = "https://api-engine.wign.dev";
@@ -212,5 +227,7 @@ export function resolveConfig(options: PiaClientOptions = {}): ResolvedPiaConfig
     WebSocket: resolvedWebSocket,
     logger,
     debug,
+    wsEncoding: options.wsEncoding ?? "binary",
+    wsBatchMs: Math.max(0, Math.min(250, Math.floor(options.wsBatchMs ?? 0))),
   };
 }

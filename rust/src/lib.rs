@@ -1,14 +1,48 @@
 //! Official PIA Rust SDK
+pub mod wire;
+pub use wire::{WireCandle, WireEncoding, WireOrderBook, WireOrderBookLevel, WirePriceTick};
+
 use futures_util::{SinkExt, StreamExt};
 use reqwest::header::{HeaderMap, HeaderValue, AUTHORIZATION};
 use reqwest::{Client, Method, StatusCode};
 use serde::de::DeserializeOwned;
+use std::collections::VecDeque;
 use std::env;
 use std::fmt;
 use std::fmt::Formatter;
 use std::sync::{Arc, Mutex};
 use tokio_tungstenite::connect_async;
 use tokio_tungstenite::tungstenite::Message;
+
+/// High-level event decoded from either `OWB1` binary frames or JSON text frames.
+#[derive(Debug, Clone, PartialEq)]
+pub enum RealtimeStreamEvent {
+    Tick(WirePriceTick),
+    Snapshot(Vec<WirePriceTick>),
+    Candle(WireCandle),
+    Orderbook(WireOrderBook),
+    Json(serde_json::Value),
+}
+
+impl RealtimeStreamEvent {
+    /// Converts any typed event back into the legacy JSON envelope format.
+    pub fn into_legacy_json(self) -> serde_json::Value {
+        match self {
+            Self::Tick(t) => t.to_legacy_event_json(),
+            Self::Snapshot(items) => serde_json::json!({
+                "event": "market.snapshot",
+                "channel": "market_data",
+                "data": {
+                    "total": items.len(),
+                    "items": items.into_iter().map(|t| t.to_tick_json()).collect::<Vec<_>>()
+                }
+            }),
+            Self::Candle(c) => c.to_legacy_event_json(),
+            Self::Orderbook(ob) => ob.to_legacy_event_json(),
+            Self::Json(v) => v,
+        }
+    }
+}
 
 pub const DEFAULT_BASE_URL: &str = "https://api-engine.wign.dev";
 pub const DEFAULT_WS_URL: &str = "wss://api-engine.wign.dev/api/v1/ws";
@@ -206,6 +240,8 @@ pub struct PiaClient {
     api_key: String,
     http: Client,
     realtime_timeout: std::time::Duration,
+    ws_encoding: WireEncoding,
+    ws_batch_ms: u16,
 }
 
 impl fmt::Debug for PiaClient {
@@ -361,7 +397,7 @@ impl PiaClient {
         } else if url.starts_with("https://") {
             url = url.replacen("https://", "wss://", 1);
         }
-        url
+        wire::append_ws_encoding_params(&url, self.ws_encoding, self.ws_batch_ms)
     }
 
     async fn connect_realtime_inner(&self) -> Result<PiaRealtimeStream, PiaError> {
@@ -369,6 +405,9 @@ impl PiaClient {
         Ok(PiaRealtimeStream {
             ws,
             reconnect: None,
+            wire_decoder: wire::WireDecoder::new(),
+            pending_events: VecDeque::new(),
+            snapshot_accum: Vec::new(),
         })
     }
 }
@@ -386,6 +425,9 @@ pub struct PiaRealtimeStream {
         tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
     >,
     reconnect: Option<RealtimeReconnect>,
+    wire_decoder: wire::WireDecoder,
+    pending_events: VecDeque<RealtimeStreamEvent>,
+    snapshot_accum: Vec<WirePriceTick>,
 }
 
 impl PiaRealtimeStream {
@@ -413,9 +455,12 @@ impl PiaRealtimeStream {
         Ok(())
     }
 
-    /// Reads the next JSON message from the realtime stream.
-    pub async fn next_event(&mut self) -> Result<Option<serde_json::Value>, PiaError> {
+    /// Reads the next typed event (zero-JSON for `OWB1` binary hot-path frames).
+    pub async fn next_typed_event(&mut self) -> Result<Option<RealtimeStreamEvent>, PiaError> {
         loop {
+            if let Some(ev) = self.pending_events.pop_front() {
+                return Ok(Some(ev));
+            }
             if self.reconnect.as_ref().is_some_and(|reconnect| {
                 reconnect
                     .explicitly_closed
@@ -425,6 +470,50 @@ impl PiaRealtimeStream {
             }
             while let Some(msg) = self.ws.next().await {
                 match msg {
+                    Ok(Message::Binary(bytes)) => {
+                        if wire::is_owb1_frame(&bytes) {
+                            match self.wire_decoder.decode_frame(&bytes) {
+                                Ok(records) => {
+                                    for rec in records {
+                                        match rec {
+                                            wire::WireEvent::Tick(t) => {
+                                                if !t.is_live {
+                                                    self.snapshot_accum.push(t);
+                                                } else {
+                                                    self.pending_events
+                                                        .push_back(RealtimeStreamEvent::Tick(t));
+                                                }
+                                            }
+                                            wire::WireEvent::Candle(c) => {
+                                                self.pending_events
+                                                    .push_back(RealtimeStreamEvent::Candle(c));
+                                            }
+                                            wire::WireEvent::Orderbook(ob) => {
+                                                self.pending_events
+                                                    .push_back(RealtimeStreamEvent::Orderbook(ob));
+                                            }
+                                            wire::WireEvent::SnapshotEnd(_) => {
+                                                let batch =
+                                                    std::mem::take(&mut self.snapshot_accum);
+                                                if !batch.is_empty() {
+                                                    self.pending_events.push_back(
+                                                        RealtimeStreamEvent::Snapshot(batch),
+                                                    );
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if let Some(ev) = self.pending_events.pop_front() {
+                                        return Ok(Some(ev));
+                                    }
+                                }
+                                Err(_) => {
+                                    // Skip malformed frame without tearing down live session.
+                                    continue;
+                                }
+                            }
+                        }
+                    }
                     Ok(Message::Text(text)) => {
                         if let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) {
                             if value.get("event").and_then(|event| event.as_str()) == Some("pong")
@@ -433,7 +522,7 @@ impl PiaRealtimeStream {
                             {
                                 continue;
                             }
-                            return Ok(Some(value));
+                            return Ok(Some(RealtimeStreamEvent::Json(value)));
                         }
                     }
                     Ok(Message::Ping(data)) => {
@@ -450,7 +539,18 @@ impl PiaRealtimeStream {
                 return Ok(None);
             };
             self.ws = Self::reconnect_and_resubscribe(reconnect).await?;
+            self.wire_decoder.reset();
+            self.snapshot_accum.clear();
+            self.pending_events.clear();
         }
+    }
+
+    /// Reads the next message as a legacy JSON value (converts `OWB1` binary frames transparently).
+    pub async fn next_event(&mut self) -> Result<Option<serde_json::Value>, PiaError> {
+        Ok(self
+            .next_typed_event()
+            .await?
+            .map(RealtimeStreamEvent::into_legacy_json))
     }
 
     async fn reconnect_and_resubscribe(
@@ -593,6 +693,8 @@ pub struct PiaClientBuilder {
     ws_url: Option<String>,
     request_timeout: Option<std::time::Duration>,
     realtime_timeout: Option<std::time::Duration>,
+    ws_encoding: Option<WireEncoding>,
+    ws_batch_ms: Option<u16>,
 }
 
 impl PiaClientBuilder {
@@ -618,6 +720,16 @@ impl PiaClientBuilder {
 
     pub fn realtime_timeout(mut self, timeout: std::time::Duration) -> Self {
         self.realtime_timeout = Some(timeout);
+        self
+    }
+
+    pub fn ws_encoding(mut self, encoding: WireEncoding) -> Self {
+        self.ws_encoding = Some(encoding);
+        self
+    }
+
+    pub fn ws_batch_ms(mut self, batch_ms: u16) -> Self {
+        self.ws_batch_ms = Some(batch_ms.min(250));
         self
     }
 
@@ -709,6 +821,8 @@ impl PiaClientBuilder {
             api_key,
             http,
             realtime_timeout,
+            ws_encoding: self.ws_encoding.unwrap_or(WireEncoding::Binary),
+            ws_batch_ms: self.ws_batch_ms.unwrap_or(0),
         })
     }
 }

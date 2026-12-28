@@ -25,6 +25,17 @@ from .errors import (
     redact_sensitive,
 )
 from .realtime import AsyncRealtimeClient, RealtimeClient
+from .wire import (
+    WS_SUBPROTOCOL,
+    WireCandle,
+    WireDecoder,
+    WireOrderBook,
+    WireOrderBookLevel,
+    WireSnapshotEnd,
+    WireTick,
+    append_wire_params,
+    is_owb1_frame,
+)
 from .resources import (
     AsyncEconomicResource,
     AsyncEnergyResource,
@@ -83,7 +94,7 @@ from .types import (
     MacroMapResponse,
 )
 
-__version__ = "1.3.13"
+__version__ = "1.4.0"
 
 __all__ = [
     "PiaClient",
@@ -102,6 +113,15 @@ __all__ = [
     "redact_sensitive",
     "RealtimeClient",
     "AsyncRealtimeClient",
+    "WireDecoder",
+    "WireTick",
+    "WireCandle",
+    "WireOrderBook",
+    "WireOrderBookLevel",
+    "WireSnapshotEnd",
+    "WS_SUBPROTOCOL",
+    "append_wire_params",
+    "is_owb1_frame",
     "MarketPrice",
     "MarketPricesResponse",
     "SymbolItem",

@@ -79,6 +79,18 @@ export {
 export {
   type RealtimeEvents,
 } from "./realtime/events";
+export {
+  WireDecoder,
+  WS_SUBPROTOCOL,
+  appendWireParams,
+  isOwb1Frame,
+  type WireEncoding,
+  type WireTick,
+  type WireCandle,
+  type WireOrderBook,
+  type WireOrderBookLevel,
+  type WireDecodedEvent,
+} from "./realtime/wire";
 export { MarketResource } from "./resources/market";
 export { IntelligenceResource, type IntelligenceAnalyzeRequest, type IntelligenceAnalyzeResponse, type MarketInsightResponse } from "./resources/intelligence";
 export { OptionsResource } from "./resources/options";

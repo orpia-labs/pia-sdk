@@ -3,15 +3,18 @@
  */
 
 import type { MarketPrice } from "../types";
+import type { WireCandle, WireOrderBook } from "./wire";
 
 export interface RealtimeEvents {
   connect: () => void;
   state: (state: "DISCONNECTED" | "CONNECTING" | "AUTHENTICATING" | "AUTHENTICATED" | "CLOSING") => void;
-  authenticated: (data: { user_id?: string; plan?: string; ws_connections_max?: number }) => void;
+  authenticated: (data: { user_id?: string; plan?: string; ws_connections_max?: number; encoding?: string }) => void;
   disconnect: (reason: { code: number; reason: string; wasClean: boolean }) => void;
   error: (error: Error) => void;
   tick: (tick: MarketPrice) => void;
   snapshot: (snapshot: { total: number; items: MarketPrice[] }) => void;
+  candle: (candle: WireCandle) => void;
+  orderbook: (orderbook: WireOrderBook) => void;
   raw: (data: unknown) => void;
   pong: (data: { receivedAt: number }) => void;
   marketActivity: (data: { receivedAt: number; symbol?: string }) => void;

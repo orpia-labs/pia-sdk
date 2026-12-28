@@ -13,6 +13,15 @@ from .config import PiaConfig
 from .errors import AuthenticationError, NetworkError, redact_sensitive
 from .logger import setup_logger
 from .types import MarketPrice
+from .wire import (
+    WireCandle,
+    WireDecoder,
+    WireOrderBook,
+    WireSnapshotEnd,
+    WireTick,
+    append_wire_params,
+    is_owb1_frame,
+)
 
 try:
     import websockets
@@ -41,11 +50,15 @@ class AsyncRealtimeClient:
         self.last_market_event_at = 0.0
         self.last_application_activity_at = 0.0
         self.authentication_timeout = config.timeout
+        self._wire_decoder = WireDecoder()
+        self._snapshot_buffer: List[MarketPrice] = []
         self._handlers: Dict[str, List[Callable[..., Any]]] = {
             "connect": [],
             "authenticated": [],
             "tick": [],
             "snapshot": [],
+            "candle": [],
+            "orderbook": [],
             "pong": [],
             "market_activity": [],
             "disconnect": [],
@@ -112,15 +125,22 @@ class AsyncRealtimeClient:
         while not self._is_closed:
             authenticated_this_connection = False
             try:
-                self.logger.info("Connecting to WebSocket: %s", self.config.ws_url)
-                async with websockets.connect(
+                connect_url = append_wire_params(
                     self.config.ws_url,
+                    self.config.ws_encoding,
+                    self.config.ws_batch_ms,
+                )
+                self.logger.info("Connecting to WebSocket: %s", connect_url)
+                async with websockets.connect(
+                    connect_url,
                     ping_interval=30,
                     ping_timeout=10,
                     open_timeout=self.config.timeout,
                 ) as ws:
                     self._ws = ws
                     self._is_authenticated = False
+                    self._wire_decoder.reset()
+                    self._snapshot_buffer.clear()
                     self._emit("connect")
 
                     auth_frame = {"action": "auth", "api_key": self.config.api_key}
@@ -175,6 +195,53 @@ class AsyncRealtimeClient:
                 await asyncio.sleep(delay)
 
     async def _handle_raw_message(self, raw_message: Union[str, bytes]) -> bool:
+        if isinstance(raw_message, (bytes, bytearray, memoryview)) and is_owb1_frame(raw_message):
+            now = asyncio.get_running_loop().time()
+            self.last_application_activity_at = now
+            try:
+                events = self._wire_decoder.decode_frame(raw_message)
+            except Exception as err:
+                self.logger.warning("Failed to decode OWB1 binary frame: %s", err)
+                return False
+            if not self._is_authenticated:
+                return False
+            for ev in events:
+                if isinstance(ev, WireTick):
+                    tick = MarketPrice(
+                        symbol=ev.symbol,
+                        price=ev.price,
+                        bid=ev.bid,
+                        ask=ev.ask,
+                        high_24h=ev.high_24h,
+                        low_24h=ev.low_24h,
+                        change_24h_pct=ev.change_24h_pct,
+                        volume_24h=ev.volume_24h,
+                        timestamp=ev.timestamp,
+                        provider_source=ev.provider_source,
+                    )
+                    if not ev.is_live:
+                        self._snapshot_buffer.append(tick)
+                    else:
+                        self.last_market_event_at = now
+                        self._emit("market_activity", {"received_at": now, "symbol": tick.symbol})
+                        self._emit("tick", tick)
+                elif isinstance(ev, WireSnapshotEnd):
+                    items = list(self._snapshot_buffer)
+                    self._snapshot_buffer.clear()
+                    if items:
+                        self.last_market_event_at = now
+                        self._emit("market_activity", {"received_at": now})
+                        self._emit("snapshot", {"total": len(items), "items": items})
+                elif isinstance(ev, WireCandle):
+                    self.last_market_event_at = now
+                    self._emit("market_activity", {"received_at": now, "symbol": ev.symbol})
+                    self._emit("candle", ev)
+                elif isinstance(ev, WireOrderBook):
+                    self.last_market_event_at = now
+                    self._emit("market_activity", {"received_at": now, "symbol": ev.symbol})
+                    self._emit("orderbook", ev)
+            return False
+
         try:
             payload = json.loads(raw_message)
         except Exception:
@@ -190,7 +257,7 @@ class AsyncRealtimeClient:
             return False
 
         # Market payloads from unauthenticated or stale sockets never reach listeners.
-        if event in ("market.trade", "market.tick"):
+        if event in ("market.trade", "market.tick", "market.price"):
             if not self._is_authenticated:
                 return False
             tick_dict = payload.get("data", {}).get("tick") or payload.get("data")

@@ -36,6 +36,8 @@ class PiaConfig:
     max_retry_delay: float = DEFAULT_MAX_RETRY_DELAY_SECONDS
     headers: Dict[str, str] = field(default_factory=dict)
     debug: bool = False
+    ws_encoding: str = "binary"
+    ws_batch_ms: int = 0
 
     @classmethod
     def resolve(
@@ -49,6 +51,8 @@ class PiaConfig:
         max_retry_delay: Optional[float] = None,
         headers: Optional[Dict[str, str]] = None,
         debug: bool = False,
+        ws_encoding: str = "binary",
+        ws_batch_ms: int = 0,
     ) -> PiaConfig:
         resolved_key = (api_key or _resolve_env_key() or "").strip()
         if not resolved_key:
@@ -103,4 +107,6 @@ class PiaConfig:
             max_retry_delay=max_retry_delay if max_retry_delay is not None else DEFAULT_MAX_RETRY_DELAY_SECONDS,
             headers=dict(headers or {}),
             debug=debug,
+            ws_encoding="json" if str(ws_encoding).lower() == "json" else "binary",
+            ws_batch_ms=max(0, min(250, int(ws_batch_ms))),
         )

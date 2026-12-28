@@ -1,4 +1,4 @@
-# @piaa/sdk (Official TypeScript / JavaScript SDK)
+# @orpia/pia-sdk (Official TypeScript / JavaScript SDK)
 
 The official, production-ready SDK for the **PIA Market Intelligence & Realtime Financial Platform**.
 
@@ -22,13 +22,13 @@ Designed for institutional algorithmic traders, fintech dashboards, and quantita
 
 ```bash
 # Using bun
-bun add @piaa/sdk
+bun add @orpia/pia-sdk
 
 # Using npm
-npm install @piaa/sdk
+npm install @orpia/pia-sdk
 
 # Using pnpm / yarn
-pnpm add @piaa/sdk
+pnpm add @orpia/pia-sdk
 ```
 
 ---
@@ -38,7 +38,7 @@ pnpm add @piaa/sdk
 ### 1. REST API Usage
 
 ```typescript
-import { PiaClient, RateLimitError, AuthenticationError } from "@piaa/sdk";
+import { PiaClient, RateLimitError, AuthenticationError } from "@orpia/pia-sdk";
 
 // Automatically picks up process.env.PIA_API_KEY if omitted
 const client = new PiaClient({
@@ -103,7 +103,7 @@ run();
 Cross-platform streaming without query-string token leakage:
 
 ```typescript
-import { PiaClient } from "@piaa/sdk";
+import { PiaClient } from "@orpia/pia-sdk";
 
 const client = new PiaClient({ apiKey: "wi_live_..." });
 

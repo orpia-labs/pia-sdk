@@ -2,7 +2,7 @@
 
 Thank you for your interest in contributing to the official PIA SDKs!
 
-This polyglot repository houses both the **TypeScript SDK (`@piaa/sdk`)** and the **Python SDK (`piaa-sdk`)**.
+This polyglot repository houses both the **TypeScript SDK (`@orpia/pia-sdk`)** and the **Python SDK (`piaa-sdk`)**.
 
 ---
 
@@ -10,7 +10,7 @@ This polyglot repository houses both the **TypeScript SDK (`@piaa/sdk`)** and th
 
 ```text
 pia-sdk/
-├── typescript/        # TypeScript SDK (@piaa/sdk)
+├── typescript/        # TypeScript SDK (@orpia/pia-sdk)
 │   ├── src/           # Source code
 │   ├── test/          # Bun test suite
 │   └── examples/      # Usage examples

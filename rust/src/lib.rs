@@ -1,8 +1,6 @@
 //! Official PIA Rust SDK
 pub mod wire;
-pub use wire::{
-    WireCandle, WireEncoding, WireOrderBook, WireOrderBookLevel, WirePriceTick,
-};
+pub use wire::{WireCandle, WireEncoding, WireOrderBook, WireOrderBookLevel, WirePriceTick};
 
 use futures_util::{SinkExt, StreamExt};
 use reqwest::header::{HeaderMap, HeaderValue, AUTHORIZATION};
@@ -495,7 +493,8 @@ impl PiaRealtimeStream {
                                                     .push_back(RealtimeStreamEvent::Orderbook(ob));
                                             }
                                             wire::WireEvent::SnapshotEnd(_) => {
-                                                let batch = std::mem::take(&mut self.snapshot_accum);
+                                                let batch =
+                                                    std::mem::take(&mut self.snapshot_accum);
                                                 if !batch.is_empty() {
                                                     self.pending_events.push_back(
                                                         RealtimeStreamEvent::Snapshot(batch),

@@ -57,7 +57,11 @@ impl WireEncoding {
 }
 
 /// Appends `?encoding=...` (and optional `&batch_ms=...`) to a WebSocket URL without overwriting existing params.
-pub fn append_ws_encoding_params(base_ws_url: &str, encoding: WireEncoding, batch_ms: u16) -> String {
+pub fn append_ws_encoding_params(
+    base_ws_url: &str,
+    encoding: WireEncoding,
+    batch_ms: u16,
+) -> String {
     if encoding == WireEncoding::Json {
         return base_ws_url.to_string();
     }
@@ -519,7 +523,12 @@ impl WireDecoder {
                         None
                     };
                     let (vol24, chg24, hi24, lo24) = if flags & TICK_FLAG_HAS_24H_STATS != 0 {
-                        (cur.opt_f64()?, cur.opt_f64()?, cur.opt_f64()?, cur.opt_f64()?)
+                        (
+                            cur.opt_f64()?,
+                            cur.opt_f64()?,
+                            cur.opt_f64()?,
+                            cur.opt_f64()?,
+                        )
                     } else {
                         (None, None, None, None)
                     };

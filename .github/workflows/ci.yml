@@ -8,7 +8,7 @@ on:
 
 jobs:
   test-typescript:
-    name: TypeScript SDK (@piaa/sdk)
+    name: TypeScript SDK (@orpia/pia-sdk)
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository

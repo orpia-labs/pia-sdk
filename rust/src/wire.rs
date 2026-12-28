@@ -657,137 +657,6 @@ impl WireDecoder {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn from_hex(hex: &str) -> Vec<u8> {
-        (0..hex.len())
-            .step_by(2)
-            .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
-            .collect()
-    }
-
-    #[test]
-    fn decodes_golden_v1_batched_frame() {
-        const BATCH_HEX: &str = "010105000110000100040c425443555344545f504552500254000100fb1300000000448ff740006572639b01000000000000408ff74000000000488ff740000000000000c03f000000000c24fe4000000000000004400000000080aef7400000000000f3f6402a6572639b010000034000010001010700000000000000006572639b010000000000000089f740000000008095f74000000000e085f74000000000448ff7400000000000404540780000000456000100010a0a6572639b010000196572639b010000020200000000408ff740000000000000f83f00000000388ff740000000000000024000000000488ff740000000000000f03f00000000508ff7400000000000000e40050c00ec040000646572639b010000";
-        let mut decoder = WireDecoder::new();
-        let events = decoder.decode_frame(&from_hex(BATCH_HEX)).unwrap();
-        assert_eq!(events.len(), 4);
-
-        match &events[0] {
-            WireEvent::Tick(t) => {
-                assert_eq!(t.symbol, "BTCUSDT_PERP");
-                assert!(t.is_trade);
-                assert_eq!(t.direction, 1);
-                assert!(t.is_live);
-                assert_eq!(t.provider_source.as_deref(), Some("binance_futures"));
-                assert_eq!(t.volume_basis, "trade");
-                assert_eq!(t.price, 96500.25);
-                assert_eq!(t.bid, Some(96500.0));
-                assert_eq!(t.ask, Some(96500.5));
-                assert_eq!(t.volume, Some(0.125));
-                assert_eq!(t.vol24, Some(123456.75));
-                assert_eq!(t.chg24, Some(2.5));
-                assert_eq!(t.hi24, Some(97000.0));
-                assert_eq!(t.lo24, Some(94000.0));
-                assert_eq!(t.recv_ts_ms, Some(1_766_900_000_042));
-                assert_eq!(t.to_legacy_event_json()["event"], "market.trade");
-            }
-            other => panic!("expected tick, got {other:?}"),
-        }
-
-        match &events[1] {
-            WireEvent::Candle(c) => {
-                assert_eq!(c.symbol, "BTCUSDT_PERP");
-                assert_eq!(c.resolution, "1m");
-                assert!(c.closed);
-                assert!(!c.corrected);
-                assert_eq!(c.sequence, 7);
-                assert_eq!(c.close, 96500.25);
-                assert_eq!(c.tick_count, 120);
-            }
-            other => panic!("expected candle, got {other:?}"),
-        }
-
-        match &events[2] {
-            WireEvent::Orderbook(ob) => {
-                assert_eq!(ob.symbol, "BTCUSDT_PERP");
-                assert_eq!(ob.venue, "BINANCE");
-                assert_eq!(ob.instrument_type, "PERPETUAL");
-                assert!(ob.is_live);
-                assert!(!ob.synthetic);
-                assert_eq!(ob.bids.len(), 2);
-                assert_eq!(ob.asks.len(), 2);
-                assert_eq!(ob.bids[0].price, 96500.0);
-                assert_eq!(ob.asks[1].size, 3.75);
-            }
-            other => panic!("expected orderbook, got {other:?}"),
-        }
-
-        assert_eq!(
-            events[3],
-            WireEvent::SnapshotEnd(WireSnapshotEnd {
-                total_items: 1260,
-                snapshot_ts_ms: 1_766_900_000_100
-            })
-        );
-
-        decoder.reset();
-        assert_eq!(decoder.symbol(1), None);
-    }
-
-    #[test]
-    fn appends_ws_encoding_params_safely() {
-        assert_eq!(
-            append_ws_encoding_params("wss://api.example/ws", WireEncoding::Binary, 0),
-            "wss://api.example/ws?encoding=bin"
-        );
-        assert_eq!(
-            append_ws_encoding_params("wss://api.example/ws?foo=1", WireEncoding::Binary, 16),
-            "wss://api.example/ws?foo=1&encoding=bin&batch_ms=16"
-        );
-        assert_eq!(
-            append_ws_encoding_params("wss://api.example/ws", WireEncoding::Json, 16),
-            "wss://api.example/ws"
-        );
-    }
-
-    #[test]
-    fn decodes_obc1_golden_candles_v1_vectors() {
-        let empty = from_hex("4f42433101000100000000000000000000000000004668699b01000000000000");
-        let empty_page = decode_candles_obc1(&empty).unwrap();
-        assert_eq!(empty_page.resolution, "1m");
-        assert!(!empty_page.has_more);
-        assert_eq!(empty_page.next_before_ms, None);
-        assert!(empty_page.bars.is_empty());
-
-        let page15 = from_hex("4f4243310103030002000000004668699b010000d93176699b01000000000000004668699b010000000000008431f740000000002841f74000000000402bf740000000005c39f7400000000000e05e40a00176699b010000000000005c39f74000000000804af74000000000c037f740000000008045f7400000000000105640");
-        let decoded = decode_candles_obc1(&page15).unwrap();
-        assert_eq!(decoded.resolution, "15m");
-        assert!(decoded.has_more);
-        assert!(decoded.live_stitched);
-        assert!(!decoded.volume_is_tick_count);
-        assert_eq!(decoded.next_before_ms, Some(1_767_000_000_000));
-        assert_eq!(decoded.server_ts_ms, 1_767_000_912_345);
-        assert_eq!(decoded.bars.len(), 2);
-        assert_eq!(decoded.bars[0].open, 95_000.25);
-        assert_eq!(decoded.bars[1].volume, 88.25);
-
-        let page1d = from_hex("4f4243310104070001000000009467679b01000000f08d6c9b01000000000000009467679b0100000000000000b5a4400000000080e6a4400000000000a0a4400000000080d9a4400000000000407a40");
-        let decoded1d = decode_candles_obc1(&page1d).unwrap();
-        assert_eq!(decoded1d.resolution, "1D");
-        assert!(decoded1d.volume_is_tick_count);
-        assert_eq!(decoded1d.bars[0].close, 2_668.75);
-
-        assert!(decode_candles_obc1(&page15[..20]).is_err());
-        assert!(decode_candles_obc1(&page15[..page15.len() - 1]).is_err());
-        let mut bad = page15.clone();
-        bad[0] = b'X';
-        assert!(decode_candles_obc1(&bad).is_err());
-    }
-}
-
 /// Media type negotiated for `OBC1` compact binary candlestick history.
 pub const OBC1_MEDIA_TYPE: &str = "application/vnd.orpia.candles.v1+octet-stream";
 const OBC1_MAGIC: &[u8; 4] = b"OBC1";
@@ -1014,5 +883,136 @@ impl WireCandleHistoryPage {
             server_ts_ms: 0,
             bars,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn from_hex(hex: &str) -> Vec<u8> {
+        (0..hex.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn decodes_golden_v1_batched_frame() {
+        const BATCH_HEX: &str = "010105000110000100040c425443555344545f504552500254000100fb1300000000448ff740006572639b01000000000000408ff74000000000488ff740000000000000c03f000000000c24fe4000000000000004400000000080aef7400000000000f3f6402a6572639b010000034000010001010700000000000000006572639b010000000000000089f740000000008095f74000000000e085f74000000000448ff7400000000000404540780000000456000100010a0a6572639b010000196572639b010000020200000000408ff740000000000000f83f00000000388ff740000000000000024000000000488ff740000000000000f03f00000000508ff7400000000000000e40050c00ec040000646572639b010000";
+        let mut decoder = WireDecoder::new();
+        let events = decoder.decode_frame(&from_hex(BATCH_HEX)).unwrap();
+        assert_eq!(events.len(), 4);
+
+        match &events[0] {
+            WireEvent::Tick(t) => {
+                assert_eq!(t.symbol, "BTCUSDT_PERP");
+                assert!(t.is_trade);
+                assert_eq!(t.direction, 1);
+                assert!(t.is_live);
+                assert_eq!(t.provider_source.as_deref(), Some("binance_futures"));
+                assert_eq!(t.volume_basis, "trade");
+                assert_eq!(t.price, 96500.25);
+                assert_eq!(t.bid, Some(96500.0));
+                assert_eq!(t.ask, Some(96500.5));
+                assert_eq!(t.volume, Some(0.125));
+                assert_eq!(t.vol24, Some(123456.75));
+                assert_eq!(t.chg24, Some(2.5));
+                assert_eq!(t.hi24, Some(97000.0));
+                assert_eq!(t.lo24, Some(94000.0));
+                assert_eq!(t.recv_ts_ms, Some(1_766_900_000_042));
+                assert_eq!(t.to_legacy_event_json()["event"], "market.trade");
+            }
+            other => panic!("expected tick, got {other:?}"),
+        }
+
+        match &events[1] {
+            WireEvent::Candle(c) => {
+                assert_eq!(c.symbol, "BTCUSDT_PERP");
+                assert_eq!(c.resolution, "1m");
+                assert!(c.closed);
+                assert!(!c.corrected);
+                assert_eq!(c.sequence, 7);
+                assert_eq!(c.close, 96500.25);
+                assert_eq!(c.tick_count, 120);
+            }
+            other => panic!("expected candle, got {other:?}"),
+        }
+
+        match &events[2] {
+            WireEvent::Orderbook(ob) => {
+                assert_eq!(ob.symbol, "BTCUSDT_PERP");
+                assert_eq!(ob.venue, "BINANCE");
+                assert_eq!(ob.instrument_type, "PERPETUAL");
+                assert!(ob.is_live);
+                assert!(!ob.synthetic);
+                assert_eq!(ob.bids.len(), 2);
+                assert_eq!(ob.asks.len(), 2);
+                assert_eq!(ob.bids[0].price, 96500.0);
+                assert_eq!(ob.asks[1].size, 3.75);
+            }
+            other => panic!("expected orderbook, got {other:?}"),
+        }
+
+        assert_eq!(
+            events[3],
+            WireEvent::SnapshotEnd(WireSnapshotEnd {
+                total_items: 1260,
+                snapshot_ts_ms: 1_766_900_000_100
+            })
+        );
+
+        decoder.reset();
+        assert_eq!(decoder.symbol(1), None);
+    }
+
+    #[test]
+    fn appends_ws_encoding_params_safely() {
+        assert_eq!(
+            append_ws_encoding_params("wss://api.example/ws", WireEncoding::Binary, 0),
+            "wss://api.example/ws?encoding=bin"
+        );
+        assert_eq!(
+            append_ws_encoding_params("wss://api.example/ws?foo=1", WireEncoding::Binary, 16),
+            "wss://api.example/ws?foo=1&encoding=bin&batch_ms=16"
+        );
+        assert_eq!(
+            append_ws_encoding_params("wss://api.example/ws", WireEncoding::Json, 16),
+            "wss://api.example/ws"
+        );
+    }
+
+    #[test]
+    fn decodes_obc1_golden_candles_v1_vectors() {
+        let empty = from_hex("4f42433101000100000000000000000000000000004668699b01000000000000");
+        let empty_page = decode_candles_obc1(&empty).unwrap();
+        assert_eq!(empty_page.resolution, "1m");
+        assert!(!empty_page.has_more);
+        assert_eq!(empty_page.next_before_ms, None);
+        assert!(empty_page.bars.is_empty());
+
+        let page15 = from_hex("4f4243310103030002000000004668699b010000d93176699b01000000000000004668699b010000000000008431f740000000002841f74000000000402bf740000000005c39f7400000000000e05e40a00176699b010000000000005c39f74000000000804af74000000000c037f740000000008045f7400000000000105640");
+        let decoded = decode_candles_obc1(&page15).unwrap();
+        assert_eq!(decoded.resolution, "15m");
+        assert!(decoded.has_more);
+        assert!(decoded.live_stitched);
+        assert!(!decoded.volume_is_tick_count);
+        assert_eq!(decoded.next_before_ms, Some(1_767_000_000_000));
+        assert_eq!(decoded.server_ts_ms, 1_767_000_912_345);
+        assert_eq!(decoded.bars.len(), 2);
+        assert_eq!(decoded.bars[0].open, 95_000.25);
+        assert_eq!(decoded.bars[1].volume, 88.25);
+
+        let page1d = from_hex("4f4243310104070001000000009467679b01000000f08d6c9b01000000000000009467679b0100000000000000b5a4400000000080e6a4400000000000a0a4400000000080d9a4400000000000407a40");
+        let decoded1d = decode_candles_obc1(&page1d).unwrap();
+        assert_eq!(decoded1d.resolution, "1D");
+        assert!(decoded1d.volume_is_tick_count);
+        assert_eq!(decoded1d.bars[0].close, 2_668.75);
+
+        assert!(decode_candles_obc1(&page15[..20]).is_err());
+        assert!(decode_candles_obc1(&page15[..page15.len() - 1]).is_err());
+        let mut bad = page15.clone();
+        bad[0] = b'X';
+        assert!(decode_candles_obc1(&bad).is_err());
     }
 }

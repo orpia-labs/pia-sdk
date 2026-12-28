@@ -41,7 +41,7 @@ describe("HttpTransport - Resiliency, Retries, and Telemetry", () => {
     expect(result.status).toBe("ok");
     expect(capturedHeaders["Authorization"]).toBe("Bearer wi_live_custom_key");
     expect(capturedHeaders["x-api-key"]).toBe("wi_live_custom_key");
-    expect(capturedHeaders["User-Agent"]).toBe("pia-sdk-ts/1.3.16");
+    expect(capturedHeaders["User-Agent"]).toBe("pia-sdk-ts/1.5.0");
     expect(capturedHeaders["X-Custom-Env"]).toBe("staging");
   });
 

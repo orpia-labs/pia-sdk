@@ -1,7 +1,12 @@
 import { describe, expect, it } from "bun:test";
 import { resolveConfig } from "../src/config";
 import { RealtimeClient } from "../src/realtime/socket";
-import { appendWireParams, isOwb1Frame, WireDecoder } from "../src/realtime/wire";
+import {
+  appendWireParams,
+  decodeCandlesObc1,
+  isOwb1Frame,
+  WireDecoder,
+} from "../src/realtime/wire";
 
 const BATCH_HEX =
   "010105000110000100040c425443555344545f504552500254000100fb1300000000448ff740006572639b01000000000000408ff74000000000488ff740000000000000c03f000000000c24fe4000000000000004400000000080aef7400000000000f3f6402a6572639b010000034000010001010700000000000000006572639b010000000000000089f740000000008095f74000000000e085f74000000000448ff7400000000000404540780000000456000100010a0a6572639b010000196572639b010000020200000000408ff740000000000000f83f00000000388ff740000000000000024000000000488ff740000000000000f03f00000000508ff7400000000000000e40050c00ec040000646572639b010000";
@@ -133,5 +138,41 @@ describe("OWB1 binary wire decoder", () => {
     expect(candles).toHaveLength(1);
     expect(books).toHaveLength(1);
     client.disconnect();
+  });
+
+  it("decodes OBC1 golden candles v1 vectors", () => {
+    const empty = decodeCandlesObc1(
+      fromHex("4f42433101000100000000000000000000000000004668699b01000000000000")
+    );
+    expect(empty.resolution).toBe("1m");
+    expect(empty.hasMore).toBe(false);
+    expect(empty.nextBeforeMs).toBeNull();
+    expect(empty.bars).toHaveLength(0);
+
+    const page15 = decodeCandlesObc1(
+      fromHex(
+        "4f4243310103030002000000004668699b010000d93176699b01000000000000004668699b010000000000008431f740000000002841f74000000000402bf740000000005c39f7400000000000e05e40a00176699b010000000000005c39f74000000000804af74000000000c037f740000000008045f7400000000000105640"
+      )
+    );
+    expect(page15.resolution).toBe("15m");
+    expect(page15.hasMore).toBe(true);
+    expect(page15.liveStitched).toBe(true);
+    expect(page15.volumeIsTickCount).toBe(false);
+    expect(page15.nextBeforeMs).toBe(1767000000000);
+    expect(page15.serverTsMs).toBe(1767000912345);
+    expect(page15.bars).toHaveLength(2);
+    expect(page15.bars[0].open).toBe(95000.25);
+    expect(page15.bars[1].volume).toBe(88.25);
+
+    const page1d = decodeCandlesObc1(
+      fromHex(
+        "4f4243310104070001000000009467679b01000000f08d6c9b01000000000000009467679b0100000000000000b5a4400000000080e6a4400000000000a0a4400000000080d9a4400000000000407a40"
+      )
+    );
+    expect(page1d.resolution).toBe("1D");
+    expect(page1d.volumeIsTickCount).toBe(true);
+    expect(page1d.bars[0].close).toBe(2668.75);
+
+    expect(() => decodeCandlesObc1(new Uint8Array(10))).toThrow();
   });
 });

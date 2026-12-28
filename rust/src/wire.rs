@@ -657,6 +657,235 @@ impl WireDecoder {
     }
 }
 
+/// Media type negotiated for `OBC1` compact binary candlestick history.
+pub const OBC1_MEDIA_TYPE: &str = "application/vnd.orpia.candles.v1+octet-stream";
+const OBC1_MAGIC: &[u8; 4] = b"OBC1";
+const OBC1_VERSION: u8 = 1;
+const OBC1_HEADER_LEN: usize = 32;
+const OBC1_RECORD_LEN: usize = 48;
+const OBC1_MAX_BARS: usize = 50_000;
+const OBC1_FLAG_HAS_MORE: u8 = 0x01;
+const OBC1_FLAG_LIVE_STITCHED: u8 = 0x02;
+const OBC1_FLAG_VOLUME_TICK_COUNT: u8 = 0x04;
+
+/// Single OHLCV bar decoded from `OBC1` binary or JSON history responses.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct WireCandleHistoryBar {
+    pub time_ms: i64,
+    pub open: f64,
+    pub high: f64,
+    pub low: f64,
+    pub close: f64,
+    pub volume: f64,
+}
+
+/// Paginated candlestick history decoded from `OBC1` binary or JSON fallback.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WireCandleHistoryPage {
+    pub resolution: String,
+    pub has_more: bool,
+    pub live_stitched: bool,
+    pub volume_is_tick_count: bool,
+    pub next_before_ms: Option<i64>,
+    pub server_ts_ms: i64,
+    pub bars: Vec<WireCandleHistoryBar>,
+}
+
+fn obc1_resolution_str(code: u8) -> Result<&'static str, String> {
+    match code {
+        1 => Ok("1m"),
+        2 => Ok("5m"),
+        3 => Ok("15m"),
+        4 => Ok("30m"),
+        5 => Ok("1h"),
+        6 => Ok("4h"),
+        7 => Ok("1D"),
+        8 => Ok("1W"),
+        other => Err(format!("invalid OBC1 resolution code: {other}")),
+    }
+}
+
+fn normalize_history_ts_ms(raw: i64) -> i64 {
+    if raw > 0 && raw < 100_000_000_000 {
+        raw.saturating_mul(1000)
+    } else {
+        raw
+    }
+}
+
+fn val_f64(value: &serde_json::Value) -> Option<f64> {
+    value
+        .as_f64()
+        .or_else(|| value.as_i64().map(|n| n as f64))
+        .or_else(|| value.as_u64().map(|n| n as f64))
+        .or_else(|| value.as_str()?.trim().parse::<f64>().ok())
+        .filter(|v| v.is_finite())
+}
+
+fn val_i64(value: &serde_json::Value) -> Option<i64> {
+    value
+        .as_i64()
+        .or_else(|| value.as_f64().filter(|v| v.is_finite()).map(|v| v as i64))
+        .or_else(|| value.as_str()?.trim().parse::<i64>().ok())
+}
+
+/// Decodes and validates an `OBC1` binary candlestick history buffer.
+pub fn decode_candles_obc1(buf: &[u8]) -> Result<WireCandleHistoryPage, String> {
+    if buf.len() < OBC1_HEADER_LEN {
+        return Err("OBC1 payload shorter than 32-byte header".into());
+    }
+    if &buf[0..4] != OBC1_MAGIC {
+        return Err("invalid OBC1 magic prefix".into());
+    }
+    let version = buf[4];
+    if version != OBC1_VERSION {
+        return Err(format!("unsupported OBC1 version: {version}"));
+    }
+    let flags = buf[5];
+    let resolution = obc1_resolution_str(buf[6])?.to_owned();
+    let count = u32::from_le_bytes(buf[8..12].try_into().unwrap()) as usize;
+    if count > OBC1_MAX_BARS {
+        return Err(format!(
+            "OBC1 bar count {count} exceeds maximum {OBC1_MAX_BARS}"
+        ));
+    }
+    let expected = count
+        .checked_mul(OBC1_RECORD_LEN)
+        .and_then(|n| n.checked_add(OBC1_HEADER_LEN))
+        .ok_or_else(|| "OBC1 length overflow".to_string())?;
+    if buf.len() != expected {
+        return Err(format!(
+            "OBC1 length mismatch: expected {expected} bytes, got {}",
+            buf.len()
+        ));
+    }
+
+    let raw_next_before = i64::from_le_bytes(buf[12..20].try_into().unwrap());
+    let server_ts_ms = i64::from_le_bytes(buf[20..28].try_into().unwrap());
+    let mut bars = Vec::with_capacity(count);
+    let mut offset = OBC1_HEADER_LEN;
+    for _ in 0..count {
+        let bar = WireCandleHistoryBar {
+            time_ms: i64::from_le_bytes(buf[offset..offset + 8].try_into().unwrap()),
+            open: f64::from_le_bytes(buf[offset + 8..offset + 16].try_into().unwrap()),
+            high: f64::from_le_bytes(buf[offset + 16..offset + 24].try_into().unwrap()),
+            low: f64::from_le_bytes(buf[offset + 24..offset + 32].try_into().unwrap()),
+            close: f64::from_le_bytes(buf[offset + 32..offset + 40].try_into().unwrap()),
+            volume: f64::from_le_bytes(buf[offset + 40..offset + 48].try_into().unwrap()),
+        };
+        if !(bar.open.is_finite()
+            && bar.high.is_finite()
+            && bar.low.is_finite()
+            && bar.close.is_finite()
+            && bar.volume.is_finite())
+        {
+            return Err("OBC1 bar contains non-finite value".into());
+        }
+        bars.push(bar);
+        offset += OBC1_RECORD_LEN;
+    }
+
+    Ok(WireCandleHistoryPage {
+        resolution,
+        has_more: flags & OBC1_FLAG_HAS_MORE != 0,
+        live_stitched: flags & OBC1_FLAG_LIVE_STITCHED != 0,
+        volume_is_tick_count: flags & OBC1_FLAG_VOLUME_TICK_COUNT != 0,
+        next_before_ms: (raw_next_before > 0).then_some(raw_next_before),
+        server_ts_ms,
+        bars,
+    })
+}
+
+impl WireCandleHistoryPage {
+    /// Parses a legacy JSON history payload (`items`/`candles`/`data`/array) into a typed page.
+    pub fn from_json_value(
+        payload: &serde_json::Value,
+        fallback_resolution: &str,
+    ) -> Result<Self, String> {
+        if let Some(err) = payload.get("error").filter(|v| !v.is_null()) {
+            return Err(err
+                .as_str()
+                .map(str::to_owned)
+                .unwrap_or_else(|| err.to_string()));
+        }
+        let rows = payload
+            .as_array()
+            .map(Vec::as_slice)
+            .or_else(|| {
+                ["items", "candles", "data"]
+                    .into_iter()
+                    .find_map(|k| payload.get(k)?.as_array().map(Vec::as_slice))
+            })
+            .ok_or_else(|| "expected candle payload array or object".to_string())?;
+
+        let mut bars = Vec::with_capacity(rows.len());
+        let mut live_stitched = false;
+        let mut volume_is_tick_count = false;
+        for row in rows {
+            let Some(raw_time) = row
+                .get("time")
+                .or_else(|| row.get("timestamp"))
+                .and_then(val_i64)
+            else {
+                continue;
+            };
+            let time_ms = normalize_history_ts_ms(raw_time);
+            let (Some(open), Some(high), Some(low), Some(close)) = (
+                row.get("open").and_then(val_f64),
+                row.get("high").and_then(val_f64),
+                row.get("low").and_then(val_f64),
+                row.get("close").and_then(val_f64),
+            ) else {
+                continue;
+            };
+            if time_ms <= 0 || open <= 0.0 || high <= 0.0 || low <= 0.0 || close <= 0.0 {
+                continue;
+            }
+            let volume = row.get("volume").and_then(val_f64).unwrap_or(0.0).max(0.0);
+            if row.get("source").and_then(serde_json::Value::as_str) == Some("live_buffer") {
+                live_stitched = true;
+            }
+            if row.get("volume_basis").and_then(serde_json::Value::as_str) == Some("tick_count") {
+                volume_is_tick_count = true;
+            }
+            bars.push(WireCandleHistoryBar {
+                time_ms,
+                open,
+                high,
+                low,
+                close,
+                volume,
+            });
+        }
+
+        let resolution = payload
+            .get("resolution")
+            .or_else(|| payload.get("timeframe"))
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or(fallback_resolution)
+            .to_owned();
+        let has_more = payload
+            .get("has_more")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false);
+        let next_before_ms = payload
+            .get("next_before")
+            .and_then(val_i64)
+            .map(normalize_history_ts_ms)
+            .filter(|v| *v > 0);
+
+        Ok(Self {
+            resolution,
+            has_more,
+            live_stitched,
+            volume_is_tick_count,
+            next_before_ms,
+            server_ts_ms: 0,
+            bars,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -751,5 +980,39 @@ mod tests {
             append_ws_encoding_params("wss://api.example/ws", WireEncoding::Json, 16),
             "wss://api.example/ws"
         );
+    }
+
+    #[test]
+    fn decodes_obc1_golden_candles_v1_vectors() {
+        let empty = from_hex("4f42433101000100000000000000000000000000004668699b01000000000000");
+        let empty_page = decode_candles_obc1(&empty).unwrap();
+        assert_eq!(empty_page.resolution, "1m");
+        assert!(!empty_page.has_more);
+        assert_eq!(empty_page.next_before_ms, None);
+        assert!(empty_page.bars.is_empty());
+
+        let page15 = from_hex("4f4243310103030002000000004668699b010000d93176699b01000000000000004668699b010000000000008431f740000000002841f74000000000402bf740000000005c39f7400000000000e05e40a00176699b010000000000005c39f74000000000804af74000000000c037f740000000008045f7400000000000105640");
+        let decoded = decode_candles_obc1(&page15).unwrap();
+        assert_eq!(decoded.resolution, "15m");
+        assert!(decoded.has_more);
+        assert!(decoded.live_stitched);
+        assert!(!decoded.volume_is_tick_count);
+        assert_eq!(decoded.next_before_ms, Some(1_767_000_000_000));
+        assert_eq!(decoded.server_ts_ms, 1_767_000_912_345);
+        assert_eq!(decoded.bars.len(), 2);
+        assert_eq!(decoded.bars[0].open, 95_000.25);
+        assert_eq!(decoded.bars[1].volume, 88.25);
+
+        let page1d = from_hex("4f4243310104070001000000009467679b01000000f08d6c9b01000000000000009467679b0100000000000000b5a4400000000080e6a4400000000000a0a4400000000080d9a4400000000000407a40");
+        let decoded1d = decode_candles_obc1(&page1d).unwrap();
+        assert_eq!(decoded1d.resolution, "1D");
+        assert!(decoded1d.volume_is_tick_count);
+        assert_eq!(decoded1d.bars[0].close, 2_668.75);
+
+        assert!(decode_candles_obc1(&page15[..20]).is_err());
+        assert!(decode_candles_obc1(&page15[..page15.len() - 1]).is_err());
+        let mut bad = page15.clone();
+        bad[0] = b'X';
+        assert!(decode_candles_obc1(&bad).is_err());
     }
 }

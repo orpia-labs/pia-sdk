@@ -7,7 +7,39 @@ from urllib.parse import quote
 
 from ..errors import ValidationError
 from ..transport import AsyncTransport, SyncTransport
-from ..types import CandleResponse, MarketPrice, MarketPricesResponse, OrderBook, SymbolItem, SymbolsResponse
+from ..types import (
+    Candle,
+    CandleResponse,
+    MarketPrice,
+    MarketPricesResponse,
+    OrderBook,
+    SymbolItem,
+    SymbolsResponse,
+)
+from ..wire import OBC1_MEDIA_TYPE, decode_candles_obc1
+
+
+def _candle_response_from_obc1(clean_symbol: str, timeframe: str, raw: bytes) -> CandleResponse:
+    page = decode_candles_obc1(raw)
+    candles = [
+        Candle(
+            time=bar.time_ms // 1000,
+            open=bar.open,
+            high=bar.high,
+            low=bar.low,
+            close=bar.close,
+            volume=bar.volume,
+        )
+        for bar in page.bars
+    ]
+    return CandleResponse(
+        symbol=clean_symbol,
+        timeframe=timeframe or page.resolution,
+        count=len(candles),
+        candles=candles,
+        has_more=page.has_more,
+        next_before=page.next_before_ms // 1000 if page.next_before_ms is not None else None,
+    )
 
 
 def _validate_symbol(symbol: str) -> str:
@@ -88,8 +120,15 @@ class MarketResource:
             params["before"] = until
 
         endpoint = f"/api/v1/market/history/{quote(clean_symbol)}"
-        data = self._transport.request(endpoint, method="GET", params=params)
-        return CandleResponse.from_dict(data, symbol=clean_symbol, timeframe=timeframe)
+        _ct, payload = self._transport.request_raw(
+            endpoint,
+            method="GET",
+            params=params,
+            headers={"Accept": f"{OBC1_MEDIA_TYPE}, application/json;q=0.9"},
+        )
+        if isinstance(payload, (bytes, bytearray)):
+            return _candle_response_from_obc1(clean_symbol, timeframe, bytes(payload))
+        return CandleResponse.from_dict(payload, symbol=clean_symbol, timeframe=timeframe)
 
     def get_order_book(self, symbol: str) -> OrderBook:
         """Retrieves Level 2 Depth of Market (DOM) order book for an instrument."""
@@ -180,8 +219,15 @@ class AsyncMarketResource:
             params["before"] = until
 
         endpoint = f"/api/v1/market/history/{quote(clean_symbol)}"
-        data = await self._transport.request(endpoint, method="GET", params=params)
-        return CandleResponse.from_dict(data, symbol=clean_symbol, timeframe=timeframe)
+        _ct, payload = await self._transport.request_raw(
+            endpoint,
+            method="GET",
+            params=params,
+            headers={"Accept": f"{OBC1_MEDIA_TYPE}, application/json;q=0.9"},
+        )
+        if isinstance(payload, (bytes, bytearray)):
+            return _candle_response_from_obc1(clean_symbol, timeframe, bytes(payload))
+        return CandleResponse.from_dict(payload, symbol=clean_symbol, timeframe=timeframe)
 
     async def get_order_book(self, symbol: str) -> OrderBook:
         """Retrieves Level 2 Depth of Market (DOM) order book for an instrument."""

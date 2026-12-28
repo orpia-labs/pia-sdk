@@ -42,7 +42,7 @@ class TestHttpTransport(unittest.TestCase):
         self.assertEqual(captured_headers["authorization"], "Bearer wi_live_secretkey")
         self.assertEqual(captured_headers["x-api-key"], "wi_live_secretkey")
         self.assertEqual(captured_headers["x-app-env"], "prod")
-        self.assertEqual(captured_headers["user-agent"], "pia-sdk-py/1.3.13")
+        self.assertEqual(captured_headers["user-agent"], "pia-sdk-py/1.5.0")
 
         telemetry = transport.get_rate_limit_info()
         self.assertEqual(telemetry.limit, 60)

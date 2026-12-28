@@ -358,3 +358,105 @@ class WireDecoder:
             # Unknown msg_type skipped cleanly via offset = payload_end.
 
         return out
+
+
+OBC1_MEDIA_TYPE = "application/vnd.orpia.candles.v1+octet-stream"
+_OBC1_MAGIC = b"OBC1"
+_OBC1_VERSION = 1
+_OBC1_HEADER_LEN = 32
+_OBC1_RECORD_LEN = 48
+_OBC1_MAX_BARS = 50_000
+_OBC1_FLAG_HAS_MORE = 0x01
+_OBC1_FLAG_LIVE_STITCHED = 0x02
+_OBC1_FLAG_VOLUME_TICK_COUNT = 0x04
+_OBC1_RESOLUTIONS: Dict[int, str] = {
+    1: "1m",
+    2: "5m",
+    3: "15m",
+    4: "30m",
+    5: "1h",
+    6: "4h",
+    7: "1D",
+    8: "1W",
+}
+
+
+@dataclass
+class Obc1CandleBar:
+    """Single OHLCV candle bar decoded from an `OBC1` binary payload."""
+
+    time_ms: int
+    open: float
+    high: float
+    low: float
+    close: float
+    volume: float
+
+
+@dataclass
+class Obc1CandlePage:
+    """Paginated candlestick history decoded from an `OBC1` binary payload."""
+
+    resolution: str
+    has_more: bool
+    live_stitched: bool
+    volume_is_tick_count: bool
+    next_before_ms: Optional[int]
+    server_ts_ms: int
+    bars: List[Obc1CandleBar]
+
+
+def decode_candles_obc1(buf: Union[bytes, bytearray, memoryview]) -> Obc1CandlePage:
+    """Decodes and validates an `OBC1` little-endian binary candlestick history buffer."""
+    view = memoryview(buf)
+    if len(view) < _OBC1_HEADER_LEN:
+        raise ValueError("OBC1 payload shorter than 32-byte header")
+    magic, version, flags, res_code, _res0, count, next_before_raw, server_ts_ms, _res1 = (
+        struct.unpack_from("<4sBBBBIqqI", view, 0)
+    )
+    if magic != _OBC1_MAGIC:
+        raise ValueError("Invalid OBC1 magic prefix")
+    if version != _OBC1_VERSION:
+        raise ValueError(f"Unsupported OBC1 version: {version}")
+    resolution = _OBC1_RESOLUTIONS.get(res_code)
+    if resolution is None:
+        raise ValueError(f"Invalid OBC1 resolution code: {res_code}")
+    if count > _OBC1_MAX_BARS:
+        raise ValueError(f"OBC1 bar count {count} exceeds maximum {_OBC1_MAX_BARS}")
+    expected_len = _OBC1_HEADER_LEN + count * _OBC1_RECORD_LEN
+    if len(view) != expected_len:
+        raise ValueError(f"OBC1 length mismatch: expected {expected_len} bytes, got {len(view)}")
+
+    bars: List[Obc1CandleBar] = []
+    offset = _OBC1_HEADER_LEN
+    for _ in range(count):
+        time_ms, open_p, high_p, low_p, close_p, volume = struct.unpack_from("<qddddd", view, offset)
+        if not (
+            math.isfinite(open_p)
+            and math.isfinite(high_p)
+            and math.isfinite(low_p)
+            and math.isfinite(close_p)
+            and math.isfinite(volume)
+        ):
+            raise ValueError("OBC1 bar contains non-finite numeric value")
+        bars.append(
+            Obc1CandleBar(
+                time_ms=time_ms,
+                open=open_p,
+                high=high_p,
+                low=low_p,
+                close=close_p,
+                volume=volume,
+            )
+        )
+        offset += _OBC1_RECORD_LEN
+
+    return Obc1CandlePage(
+        resolution=resolution,
+        has_more=bool(flags & _OBC1_FLAG_HAS_MORE),
+        live_stitched=bool(flags & _OBC1_FLAG_LIVE_STITCHED),
+        volume_is_tick_count=bool(flags & _OBC1_FLAG_VOLUME_TICK_COUNT),
+        next_before_ms=next_before_raw if next_before_raw > 0 else None,
+        server_ts_ms=server_ts_ms,
+        bars=bars,
+    )

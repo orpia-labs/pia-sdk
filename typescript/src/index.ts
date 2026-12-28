@@ -82,14 +82,18 @@ export {
 export {
   WireDecoder,
   WS_SUBPROTOCOL,
+  OBC1_MEDIA_TYPE,
   appendWireParams,
   isOwb1Frame,
+  decodeCandlesObc1,
   type WireEncoding,
   type WireTick,
   type WireCandle,
   type WireOrderBook,
   type WireOrderBookLevel,
   type WireDecodedEvent,
+  type Obc1CandleBar,
+  type Obc1CandlePage,
 } from "./realtime/wire";
 export { MarketResource } from "./resources/market";
 export { IntelligenceResource, type IntelligenceAnalyzeRequest, type IntelligenceAnalyzeResponse, type MarketInsightResponse } from "./resources/intelligence";

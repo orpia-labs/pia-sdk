@@ -4,6 +4,7 @@
 
 import { normalizeSymbol } from "../symbols";
 import type { HttpTransport } from "../http/transport";
+import { OBC1_MEDIA_TYPE, decodeCandlesObc1 } from "../realtime/wire";
 import type {
   CandleResponse,
   GetCandlesOptions,
@@ -111,7 +112,7 @@ export class MarketResource {
     if (options?.until) params.set("before", String(options.until));
 
     const query = params.toString() ? `?${params.toString()}` : "";
-    const raw = await this.transport.request<{
+    const result = await this.transport.requestBinaryOrJson<{
       candles?: CandleResponse["candles"];
       items?: CandleResponse["candles"];
       data?: CandleResponse["candles"];
@@ -120,10 +121,36 @@ export class MarketResource {
     }>(
       `/api/v1/market/history/${encodeURIComponent(cleanSymbol)}${query}`,
       "GET",
-      undefined,
-      options
+      {
+        ...options,
+        headers: {
+          ...(options?.headers || {}),
+          Accept: `${OBC1_MEDIA_TYPE}, application/json;q=0.9`,
+        },
+      }
     );
 
+    if (result.kind === "binary") {
+      const page = decodeCandlesObc1(result.data);
+      const candles: CandleResponse["candles"] = page.bars.map((bar) => ({
+        time: Math.floor(bar.timeMs / 1000),
+        open: bar.open,
+        high: bar.high,
+        low: bar.low,
+        close: bar.close,
+        volume: bar.volume,
+      }));
+      return {
+        symbol: cleanSymbol,
+        timeframe: options?.timeframe || page.resolution,
+        count: candles.length,
+        candles,
+        has_more: page.hasMore,
+        next_before: page.nextBeforeMs !== null ? Math.floor(page.nextBeforeMs / 1000) : null,
+      };
+    }
+
+    const raw = result.data;
     const merged: any = raw?.data && typeof raw.data === "object" ? raw.data : raw;
     const candleList: CandleResponse["candles"] =
       merged?.candles || merged?.items || (Array.isArray(merged) ? merged : []);

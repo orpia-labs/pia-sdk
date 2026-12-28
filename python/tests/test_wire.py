@@ -6,12 +6,14 @@ import unittest
 from pia import PiaConfig
 from pia.realtime import AsyncRealtimeClient
 from pia.wire import (
+    OBC1_MEDIA_TYPE,
     WireCandle,
     WireDecoder,
     WireOrderBook,
     WireSnapshotEnd,
     WireTick,
     append_wire_params,
+    decode_candles_obc1,
     is_owb1_frame,
 )
 
@@ -89,3 +91,45 @@ class TestOwb1WireDecoder(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(ticks[0].symbol, "BTCUSDT_PERP")
         self.assertEqual(len(candles), 1)
         self.assertEqual(len(books), 1)
+
+    def test_decodes_obc1_golden_candles_v1_vectors(self):
+        empty = decode_candles_obc1(
+            bytes.fromhex("4f42433101000100000000000000000000000000004668699b01000000000000")
+        )
+        self.assertEqual(empty.resolution, "1m")
+        self.assertFalse(empty.has_more)
+        self.assertIsNone(empty.next_before_ms)
+        self.assertEqual(len(empty.bars), 0)
+
+        page15_raw = bytes.fromhex(
+            "4f4243310103030002000000004668699b010000d93176699b01000000000000004668699b0100000000"
+            "00008431f740000000002841f74000000000402bf740000000005c39f7400000000000e05e40a0017669"
+            "9b010000000000005c39f74000000000804af74000000000c037f740000000008045f740000000000010"
+            "5640"
+        )
+        page15 = decode_candles_obc1(page15_raw)
+        self.assertEqual(page15.resolution, "15m")
+        self.assertTrue(page15.has_more)
+        self.assertTrue(page15.live_stitched)
+        self.assertFalse(page15.volume_is_tick_count)
+        self.assertEqual(page15.next_before_ms, 1767000000000)
+        self.assertEqual(page15.server_ts_ms, 1767000912345)
+        self.assertEqual(len(page15.bars), 2)
+        self.assertEqual(page15.bars[0].open, 95000.25)
+        self.assertEqual(page15.bars[1].volume, 88.25)
+
+        page1d = decode_candles_obc1(
+            bytes.fromhex(
+                "4f4243310104070001000000009467679b01000000f08d6c9b01000000000000009467679b01000000"
+                "00000000b5a4400000000080e6a4400000000000a0a4400000000080d9a4400000000000407a40"
+            )
+        )
+        self.assertEqual(page1d.resolution, "1D")
+        self.assertTrue(page1d.volume_is_tick_count)
+        self.assertEqual(page1d.bars[0].close, 2668.75)
+        self.assertEqual(OBC1_MEDIA_TYPE, "application/vnd.orpia.candles.v1+octet-stream")
+
+        with self.assertRaises(ValueError):
+            decode_candles_obc1(page15_raw[:12])
+        with self.assertRaises(ValueError):
+            decode_candles_obc1(page15_raw[:-1])

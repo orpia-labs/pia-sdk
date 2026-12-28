@@ -1,6 +1,9 @@
 //! Official PIA Rust SDK
 pub mod wire;
-pub use wire::{WireCandle, WireEncoding, WireOrderBook, WireOrderBookLevel, WirePriceTick};
+pub use wire::{
+    decode_candles_obc1, WireCandle, WireCandleHistoryBar, WireCandleHistoryPage, WireEncoding,
+    WireOrderBook, WireOrderBookLevel, WirePriceTick, OBC1_MEDIA_TYPE,
+};
 
 use futures_util::{SinkExt, StreamExt};
 use reqwest::header::{HeaderMap, HeaderValue, AUTHORIZATION};
@@ -57,6 +60,7 @@ pub enum PiaError {
         request_id: Option<String>,
     },
     Json(serde_json::Error),
+    Wire(String),
     AuthFailed(String),
 }
 
@@ -74,6 +78,7 @@ impl fmt::Debug for PiaError {
                 .field("request_id", request_id)
                 .finish(),
             Self::Json(_) => f.write_str("Json(<redacted>)"),
+            Self::Wire(msg) => f.debug_tuple("Wire").field(msg).finish(),
             Self::AuthFailed(_) => f.write_str("AuthFailed(<redacted>)"),
         }
     }
@@ -98,6 +103,7 @@ impl fmt::Display for PiaError {
                     .unwrap_or_default()
             ),
             Self::Json(_) => write!(f, "JSON error"),
+            Self::Wire(msg) => write!(f, "Wire protocol error: {msg}"),
             Self::AuthFailed(_) => write!(f, "Authentication failed"),
         }
     }
@@ -364,6 +370,75 @@ impl PiaClient {
             None,
         )
         .await
+    }
+
+    /// Fetches historical OHLCV candles negotiating `OBC1` binary with automatic JSON fallback.
+    pub async fn get_candles_typed(
+        &self,
+        symbol: &str,
+        timeframe: &str,
+        limit: Option<u32>,
+        before: Option<i64>,
+    ) -> Result<WireCandleHistoryPage, PiaError> {
+        let clean = symbol.trim().to_uppercase();
+        let path = format!("/api/v1/market/history/{clean}");
+        validate_request_path(&path)?;
+        let url = format!("{}/{}", self.base_url.trim_end_matches('/'), &path[1..]);
+
+        let limit_str = limit.map(|l| l.min(1000).to_string());
+        let before_str = before.map(|b| b.to_string());
+        let mut query = vec![("resolution", timeframe)];
+        if let Some(ref l) = limit_str {
+            query.push(("limit", l.as_str()));
+        }
+        if let Some(ref b) = before_str {
+            query.push(("before", b.as_str()));
+        }
+
+        let res = self
+            .http
+            .request(Method::GET, &url)
+            .query(&query)
+            .header(
+                reqwest::header::ACCEPT,
+                format!("{OBC1_MEDIA_TYPE}, application/json;q=0.9"),
+            )
+            .send()
+            .await?;
+
+        let status = res.status();
+        if !status.is_success() {
+            let request_id = res
+                .headers()
+                .get("x-request-id")
+                .or_else(|| res.headers().get("cf-ray"))
+                .and_then(|value| value.to_str().ok())
+                .map(str::to_owned);
+            let body = res.bytes().await.unwrap_or_default();
+            let body = String::from_utf8_lossy(&body[..body.len().min(8 * 1024)]);
+            let message = safe_server_message(&body);
+            return Err(PiaError::Api {
+                status,
+                message,
+                request_id,
+            });
+        }
+
+        let content_type = res
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|h| h.to_str().ok())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let bytes = res.bytes().await?;
+        if content_type.contains("vnd.orpia.candles.v1+octet-stream")
+            || content_type.contains("application/octet-stream")
+        {
+            decode_candles_obc1(&bytes).map_err(PiaError::Wire)
+        } else {
+            let val: serde_json::Value = serde_json::from_slice(&bytes)?;
+            WireCandleHistoryPage::from_json_value(&val, timeframe).map_err(PiaError::Wire)
+        }
     }
 
     pub async fn get_news(&self) -> Result<serde_json::Value, PiaError> {
@@ -1233,5 +1308,79 @@ mod tests {
         env::remove_var("ATSLD_API_KEY");
         let result = PiaClient::builder().build();
         assert!(matches!(result, Err(PiaError::MissingApiKey)));
+    }
+
+    #[tokio::test]
+    async fn get_candles_typed_decodes_obc1_and_falls_back_to_json() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let obc1_hex = "4f4243310103030002000000004668699b010000d93176699b01000000000000004668699b010000000000008431f740000000002841f74000000000402bf740000000005c39f7400000000000e05e40a00176699b010000000000005c39f74000000000804af74000000000c037f740000000008045f7400000000000105640";
+        let obc1_bytes: Vec<u8> = (0..obc1_hex.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&obc1_hex[i..i + 2], 16).unwrap())
+            .collect();
+
+        // 1. Binary OBC1 response
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let bin_copy = obc1_bytes.clone();
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut req_buf = [0u8; 2048];
+            let n = sock.read(&mut req_buf).await.unwrap();
+            let req = String::from_utf8_lossy(&req_buf[..n]).to_ascii_lowercase();
+            assert!(req.contains("application/vnd.orpia.candles.v1+octet-stream"));
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: {OBC1_MEDIA_TYPE}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                bin_copy.len()
+            );
+            sock.write_all(head.as_bytes()).await.unwrap();
+            sock.write_all(&bin_copy).await.unwrap();
+        });
+        let client = PiaClient::builder()
+            .api_key("synthetic_test_key")
+            .base_url(format!("http://{addr}"))
+            .build()
+            .unwrap();
+        let page = client
+            .get_candles_typed("BTCUSDT", "15m", Some(2), None)
+            .await
+            .unwrap();
+        assert_eq!(page.resolution, "15m");
+        assert!(page.has_more);
+        assert!(page.live_stitched);
+        assert_eq!(page.bars.len(), 2);
+        assert_eq!(page.bars[0].close, 95_125.75);
+        server.await.unwrap();
+
+        // 2. JSON fallback response
+        let listener2 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr2 = listener2.local_addr().unwrap();
+        let body = r#"{"items":[{"time":1767000000,"open":10,"high":12,"low":9,"close":11,"volume":42}],"has_more":true,"next_before":1767000000}"#;
+        let server2 = tokio::spawn(async move {
+            let (mut sock, _) = listener2.accept().await.unwrap();
+            let mut req_buf = [0u8; 2048];
+            let _ = sock.read(&mut req_buf).await.unwrap();
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            sock.write_all(head.as_bytes()).await.unwrap();
+            sock.write_all(body.as_bytes()).await.unwrap();
+        });
+        let client2 = PiaClient::builder()
+            .api_key("synthetic_test_key")
+            .base_url(format!("http://{addr2}"))
+            .build()
+            .unwrap();
+        let page2 = client2
+            .get_candles_typed("BTCUSDT", "15m", Some(10), Some(1767000900))
+            .await
+            .unwrap();
+        assert_eq!(page2.bars.len(), 1);
+        assert_eq!(page2.bars[0].time_ms, 1_767_000_000_000);
+        assert_eq!(page2.next_before_ms, Some(1_767_000_000_000));
+        assert!(page2.has_more);
+        server2.await.unwrap();
     }
 }

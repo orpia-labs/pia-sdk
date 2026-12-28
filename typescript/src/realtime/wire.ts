@@ -419,3 +419,117 @@ export class WireDecoder {
     return out;
   }
 }
+
+export const OBC1_MEDIA_TYPE = "application/vnd.orpia.candles.v1+octet-stream";
+const OBC1_VERSION = 1;
+const OBC1_HEADER_LEN = 32;
+const OBC1_RECORD_LEN = 48;
+const OBC1_MAX_BARS = 50_000;
+const OBC1_FLAG_HAS_MORE = 0x01;
+const OBC1_FLAG_LIVE_STITCHED = 0x02;
+const OBC1_FLAG_VOLUME_TICK_COUNT = 0x04;
+
+const OBC1_RESOLUTIONS: Record<number, string> = {
+  1: "1m",
+  2: "5m",
+  3: "15m",
+  4: "30m",
+  5: "1h",
+  6: "4h",
+  7: "1D",
+  8: "1W",
+};
+
+export interface Obc1CandleBar {
+  timeMs: number;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  volume: number;
+}
+
+export interface Obc1CandlePage {
+  resolution: string;
+  hasMore: boolean;
+  liveStitched: boolean;
+  volumeIsTickCount: boolean;
+  nextBeforeMs: number | null;
+  serverTsMs: number;
+  bars: Obc1CandleBar[];
+}
+
+/**
+ * Decodes an `OBC1` little-endian binary candlestick history payload without `BigInt` overhead
+ * (safe for browser and React Native Hermes `DataView`).
+ */
+export function decodeCandlesObc1(input: ArrayBuffer | Uint8Array): Obc1CandlePage {
+  const bytes =
+    input instanceof Uint8Array
+      ? input
+      : new Uint8Array(input);
+  if (bytes.byteLength < OBC1_HEADER_LEN) {
+    throw new Error("OBC1 payload shorter than 32-byte header");
+  }
+  if (
+    bytes[0] !== 0x4f ||
+    bytes[1] !== 0x42 ||
+    bytes[2] !== 0x43 ||
+    bytes[3] !== 0x31
+  ) {
+    throw new Error("Invalid OBC1 magic prefix");
+  }
+  const version = bytes[4];
+  if (version !== OBC1_VERSION) {
+    throw new Error(`Unsupported OBC1 version: ${version}`);
+  }
+  const flags = bytes[5];
+  const resolution = OBC1_RESOLUTIONS[bytes[6]];
+  if (!resolution) {
+    throw new Error(`Invalid OBC1 resolution code: ${bytes[6]}`);
+  }
+
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const count = view.getUint32(8, true);
+  if (count > OBC1_MAX_BARS) {
+    throw new Error(`OBC1 bar count ${count} exceeds maximum ${OBC1_MAX_BARS}`);
+  }
+  const expectedLen = OBC1_HEADER_LEN + count * OBC1_RECORD_LEN;
+  if (bytes.byteLength !== expectedLen) {
+    throw new Error(`OBC1 length mismatch: expected ${expectedLen} bytes, got ${bytes.byteLength}`);
+  }
+
+  const rawNextBefore = readI64AsNumber(view, 12);
+  const serverTsMs = readI64AsNumber(view, 20);
+  const bars: Obc1CandleBar[] = new Array(count);
+  let offset = OBC1_HEADER_LEN;
+  for (let i = 0; i < count; i++) {
+    const timeMs = readI64AsNumber(view, offset);
+    const open = view.getFloat64(offset + 8, true);
+    const high = view.getFloat64(offset + 16, true);
+    const low = view.getFloat64(offset + 24, true);
+    const close = view.getFloat64(offset + 32, true);
+    const volume = view.getFloat64(offset + 40, true);
+    if (
+      !Number.isFinite(open) ||
+      !Number.isFinite(high) ||
+      !Number.isFinite(low) ||
+      !Number.isFinite(close) ||
+      !Number.isFinite(volume)
+    ) {
+      throw new Error("OBC1 bar contains non-finite numeric value");
+    }
+    bars[i] = { timeMs, open, high, low, close, volume };
+    offset += OBC1_RECORD_LEN;
+  }
+
+  return {
+    resolution,
+    hasMore: (flags & OBC1_FLAG_HAS_MORE) !== 0,
+    liveStitched: (flags & OBC1_FLAG_LIVE_STITCHED) !== 0,
+    volumeIsTickCount: (flags & OBC1_FLAG_VOLUME_TICK_COUNT) !== 0,
+    nextBeforeMs: rawNextBefore > 0 ? rawNextBefore : null,
+    serverTsMs,
+    bars,
+  };
+}

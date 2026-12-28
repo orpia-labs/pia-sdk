@@ -18,7 +18,7 @@ import type { RateLimitInfo, RequestOptions } from "../types";
 const RETRYABLE_STATUS_CODES = new Set([
   408, 429, 500, 502, 503, 504, 520, 521, 522, 523, 524, 525, 526, 530
 ]);
-const SDK_VERSION = "1.3.16";
+const SDK_VERSION = "1.5.0";
 
 function isRetrySafeMethod(method: string): boolean {
   return method === "GET" || method === "HEAD";
@@ -48,6 +48,44 @@ export class HttpTransport {
     body?: unknown,
     options?: RequestOptions
   ): Promise<T> {
+    return await this.fetchWithRetry(endpoint, method, body, options, (response) =>
+      this.parseResponseBody<T>(response, endpoint, method)
+    );
+  }
+
+  /**
+   * Executes an HTTP request allowing either an `OBC1`/octet-stream binary body or JSON fallback.
+   */
+  public async requestBinaryOrJson<TJson>(
+    endpoint: string,
+    method: "GET" | "HEAD" = "GET",
+    options?: RequestOptions
+  ): Promise<
+    | { kind: "binary"; data: ArrayBuffer; contentType: string }
+    | { kind: "json"; data: TJson }
+  > {
+    return await this.fetchWithRetry(endpoint, method, undefined, options, async (response) => {
+      const contentType = (response.headers.get("content-type") || "").toLowerCase();
+      if (
+        contentType.includes("vnd.orpia.candles.v1+octet-stream") ||
+        contentType.includes("application/octet-stream")
+      ) {
+        return { kind: "binary", data: await response.arrayBuffer(), contentType };
+      }
+      return {
+        kind: "json",
+        data: await this.parseResponseBody<TJson>(response, endpoint, method),
+      };
+    });
+  }
+
+  private async fetchWithRetry<TResult>(
+    endpoint: string,
+    method: "GET" | "POST" | "PUT" | "DELETE" | "HEAD",
+    body: unknown,
+    options: RequestOptions | undefined,
+    consumeOk: (response: Response) => Promise<TResult>
+  ): Promise<TResult> {
     const url = `${this.#config.baseUrl}${endpoint.startsWith("/") ? "" : "/"}${endpoint}`;
     const maxRetries = options?.maxRetries ?? this.#config.maxRetries;
     const timeoutMs = options?.timeoutMs ?? this.#config.timeoutMs;
@@ -108,7 +146,7 @@ export class HttpTransport {
         this.parseTelemetryHeaders(response.headers);
 
         if (response.ok) {
-          return await this.parseResponseBody<T>(response, endpoint, method);
+          return await consumeOk(response);
         }
 
         // Handle error responses

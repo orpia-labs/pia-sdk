@@ -148,4 +148,29 @@ describe("Market Resource", () => {
     await client.market.getCandles("BTCUSDT", { timeframe: "1w" });
     expect(lastUrl).toContain("resolution=1w");
   });
+
+  it("negotiates OBC1 binary candle responses and decodes them", async () => {
+    const hex =
+      "4f4243310103030002000000004668699b010000d93176699b01000000000000004668699b010000000000008431f740000000002841f74000000000402bf740000000005c39f7400000000000e05e40a00176699b010000000000005c39f74000000000804af74000000000c037f740000000008045f7400000000000105640";
+    const bytes = new Uint8Array(hex.length / 2);
+    for (let i = 0; i < bytes.length; i++) {
+      bytes[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+    }
+    let acceptHeader = "";
+    const mockFetch = async (_url: string, init?: RequestInit) => {
+      acceptHeader = (init?.headers as Record<string, string>)?.Accept || "";
+      return new Response(bytes, {
+        status: 200,
+        headers: { "Content-Type": "application/vnd.orpia.candles.v1+octet-stream" },
+      });
+    };
+
+    const client = new PiaClient({ apiKey: "test", fetch: mockFetch as any });
+    const res = await client.market.getCandles("BTCUSDT", { timeframe: "15m", limit: 2 });
+    expect(acceptHeader).toContain("application/vnd.orpia.candles.v1+octet-stream");
+    expect(res.count).toBe(2);
+    expect(res.has_more).toBe(true);
+    expect(res.next_before).toBe(1767000000);
+    expect(res.candles[0].close).toBe(95125.75);
+  });
 });

@@ -107,6 +107,35 @@ class TestMarketResource(unittest.TestCase):
         self.assertEqual(res.symbol, "BTCUSDT")
         self.assertEqual(len(res.candles), 1)
 
+    def test_get_candles_decodes_obc1_binary_response(self):
+        obc1_bytes = bytes.fromhex(
+            "4f4243310103030002000000004668699b010000d93176699b01000000000000004668699b0100000000"
+            "00008431f740000000002841f74000000000402bf740000000005c39f7400000000000e05e40a0017669"
+            "9b010000000000005c39f74000000000804af74000000000c037f740000000008045f740000000000010"
+            "5640"
+        )
+        accept_header = ""
+
+        def mock_handler(request: httpx.Request) -> httpx.Response:
+            nonlocal accept_header
+            accept_header = request.headers.get("accept", "")
+            return httpx.Response(
+                200,
+                content=obc1_bytes,
+                headers={"Content-Type": "application/vnd.orpia.candles.v1+octet-stream"},
+            )
+
+        client = PiaClient(
+            api_key="test",
+            http_client=httpx.Client(transport=httpx.MockTransport(mock_handler)),
+        )
+        res = client.market.get_candles("BTCUSDT", timeframe="15m", limit=2)
+        self.assertIn("application/vnd.orpia.candles.v1+octet-stream", accept_header)
+        self.assertEqual(res.count, 2)
+        self.assertTrue(res.has_more)
+        self.assertEqual(res.next_before, 1767000000)
+        self.assertEqual(res.candles[0].close, 95125.75)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -10,7 +10,7 @@ import re
 import time
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
-from typing import Any, Dict, Optional, Set
+from typing import Any, Dict, Optional, Set, Tuple, Union
 
 import httpx
 
@@ -27,7 +27,7 @@ from .errors import (
 from .logger import setup_logger
 from .types import RateLimitInfo
 
-SDK_VERSION = "1.3.13"
+SDK_VERSION = "1.5.0"
 RETRYABLE_STATUS_CODES: Set[int] = {408, 429, 500, 502, 503, 504}
 
 
@@ -193,6 +193,27 @@ class SyncTransport:
         headers: Optional[Dict[str, str]] = None,
         timeout: Optional[float] = None,
     ) -> Any:
+        _content_type, data = self.request_raw(
+            endpoint=endpoint,
+            method=method,
+            json_data=json_data,
+            params=params,
+            headers=headers,
+            timeout=timeout,
+            allow_binary=False,
+        )
+        return data
+
+    def request_raw(
+        self,
+        endpoint: str,
+        method: str = "GET",
+        json_data: Any = None,
+        params: Optional[Dict[str, Any]] = None,
+        headers: Optional[Dict[str, str]] = None,
+        timeout: Optional[float] = None,
+        allow_binary: bool = True,
+    ) -> Tuple[str, Union[bytes, Any]]:
         attempt = 0
         max_retries = self.config.max_retries
 
@@ -223,10 +244,16 @@ class SyncTransport:
                 self._last_telemetry = _parse_telemetry(response.headers)
 
                 if response.is_success:
+                    content_type = response.headers.get("content-type", "").lower()
+                    if allow_binary and (
+                        "vnd.orpia.candles.v1+octet-stream" in content_type
+                        or "application/octet-stream" in content_type
+                    ):
+                        return content_type, response.content
                     if not response.text or not response.text.strip():
-                        return {}
+                        return content_type, {}
                     try:
-                        return response.json()
+                        return content_type, response.json()
                     except json.JSONDecodeError as err:
                         raise ParseError(
                             f"Failed to parse JSON response: {err}",
@@ -322,6 +349,27 @@ class AsyncTransport:
         headers: Optional[Dict[str, str]] = None,
         timeout: Optional[float] = None,
     ) -> Any:
+        _content_type, data = await self.request_raw(
+            endpoint=endpoint,
+            method=method,
+            json_data=json_data,
+            params=params,
+            headers=headers,
+            timeout=timeout,
+            allow_binary=False,
+        )
+        return data
+
+    async def request_raw(
+        self,
+        endpoint: str,
+        method: str = "GET",
+        json_data: Any = None,
+        params: Optional[Dict[str, Any]] = None,
+        headers: Optional[Dict[str, str]] = None,
+        timeout: Optional[float] = None,
+        allow_binary: bool = True,
+    ) -> Tuple[str, Union[bytes, Any]]:
         attempt = 0
         max_retries = self.config.max_retries
 
@@ -352,10 +400,16 @@ class AsyncTransport:
                 self._last_telemetry = _parse_telemetry(response.headers)
 
                 if response.is_success:
+                    content_type = response.headers.get("content-type", "").lower()
+                    if allow_binary and (
+                        "vnd.orpia.candles.v1+octet-stream" in content_type
+                        or "application/octet-stream" in content_type
+                    ):
+                        return content_type, response.content
                     if not response.text or not response.text.strip():
-                        return {}
+                        return content_type, {}
                     try:
-                        return response.json()
+                        return content_type, response.json()
                     except json.JSONDecodeError as err:
                         raise ParseError(
                             f"Failed to parse JSON response: {err}",

@@ -26,7 +26,10 @@ from .errors import (
 )
 from .realtime import AsyncRealtimeClient, RealtimeClient
 from .wire import (
+    OBC1_MEDIA_TYPE,
     WS_SUBPROTOCOL,
+    Obc1CandleBar,
+    Obc1CandlePage,
     WireCandle,
     WireDecoder,
     WireOrderBook,
@@ -34,6 +37,7 @@ from .wire import (
     WireSnapshotEnd,
     WireTick,
     append_wire_params,
+    decode_candles_obc1,
     is_owb1_frame,
 )
 from .resources import (
@@ -94,7 +98,7 @@ from .types import (
     MacroMapResponse,
 )
 
-__version__ = "1.4.0"
+__version__ = "1.5.0"
 
 __all__ = [
     "PiaClient",
@@ -120,7 +124,11 @@ __all__ = [
     "WireOrderBookLevel",
     "WireSnapshotEnd",
     "WS_SUBPROTOCOL",
+    "OBC1_MEDIA_TYPE",
+    "Obc1CandleBar",
+    "Obc1CandlePage",
     "append_wire_params",
+    "decode_candles_obc1",
     "is_owb1_frame",
     "MarketPrice",
     "MarketPricesResponse",
